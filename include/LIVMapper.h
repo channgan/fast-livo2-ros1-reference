@@ -20,6 +20,7 @@ which is included as part of this source code package.
 #include <image_transport/image_transport.h>
 #include <nav_msgs/Path.h>
 #include <vikit/camera_loader.h>
+#include <ros/callback_queue.h>
 
 class LIVMapper
 {
@@ -46,8 +47,9 @@ public:
   void RGBpointBodyLidarToIMU(PointType const *const pi, PointType *const po);
   void RGBpointBodyToWorld(PointType const *const pi, PointType *const po);
   void standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg);
-  void livox_pcl_cbk(const livox_ros_driver::CustomMsg::ConstPtr &msg_in);
+  void livox_pcl_cbk(const livox_ros_driver2::CustomMsg::ConstPtr &msg_in);
   void imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in);
+  void propagation_imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in);
   void img_cbk(const sensor_msgs::ImageConstPtr &msg_in);
   void publish_img_rgb(const image_transport::Publisher &pubImage, VIOManagerPtr vio_manager);
   void publish_frame_world(const ros::Publisher &pubLaserCloudFullRes, VIOManagerPtr vio_manager);
@@ -94,6 +96,9 @@ public:
   deque<sensor_msgs::Imu> prop_imu_buffer;
   sensor_msgs::Imu newest_imu;
   double latest_ekf_time;
+  double propagation_acc_norm_ = 0.0;
+  int imu_odom_publish_divider_ = 1;
+  int imu_samples_until_publish_ = 0;
   nav_msgs::Odometry imu_prop_odom;
   ros::Publisher pubImuPropOdom;
   double imu_time_offset = 0.0;
@@ -176,7 +181,9 @@ public:
   ros::Publisher pubLaserCloudDynDbg;
   image_transport::Publisher pubImage;
   ros::Publisher mavros_pose_publisher;
-  ros::Timer imu_prop_timer;
+  ros::CallbackQueue propagation_queue_;
+  ros::Subscriber propagation_imu_sub_;
+  std::unique_ptr<ros::AsyncSpinner> propagation_spinner_;
 
   int frame_num = 0;
   double aver_time_consu = 0;

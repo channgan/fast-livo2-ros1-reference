@@ -21,18 +21,18 @@ message(STATUS "Current CPU architecture: ${CMAKE_SYSTEM_PROCESSOR}")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|aarch64|ARM|AARCH64)")
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
     # 64-bit ARM optimizations (e.g., RK3588 and Jetson Orin NX)
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -mcpu=native -mtune=native -ffast-math")
-    message(STATUS "Using 64-bit ARM optimizations: -O3 -mcpu=native -mtune=native -ffast-math")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -march=armv8-a -ffast-math")
+    message(STATUS "Using 64-bit ARM optimizations: -O3 -march=armv8-a -ffast-math")
   else()
     # 32-bit ARM optimizations with NEON support
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -mcpu=native -mtune=native -mfpu=neon -ffast-math")
-    message(STATUS "Using 32-bit ARM optimizations: -O3 -mcpu=native -mtune=native -mfpu=neon -ffast-math")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -march=armv8-a -mfpu=neon -ffast-math")
+    message(STATUS "Using 32-bit ARM optimizations: -O3 -march=armv8-a -mfpu=neon -ffast-math")
   endif()
   add_definitions(-DARM_ARCH)
 else()
   # x86-64 (Intel/AMD) optimizations
-  set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -march=native -mtune=native -funroll-loops") #-flto
-  message(STATUS "Using general x86 optimizations: -O3 -march=native -mtune=native -funroll-loops") 
+  set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -march=x86-64 -funroll-loops") #-flto
+  message(STATUS "Using general x86 optimizations: -O3 -march=x86-64 -funroll-loops")
   add_definitions(-DX86_ARCH)
 endif()
 
@@ -77,6 +77,7 @@ endif()
 
 # Find catkin and required dependencies
 find_package(catkin REQUIRED COMPONENTS
+  livox_ros_driver2
   geometry_msgs
   nav_msgs
   sensor_msgs
@@ -145,3 +146,5 @@ target_link_libraries(fastlivo_mapping
 if(mimalloc_FOUND)
   target_link_libraries(fastlivo_mapping mimalloc)
 endif()
+add_dependencies(pre ${catkin_EXPORTED_TARGETS})
+add_dependencies(laser_mapping ${catkin_EXPORTED_TARGETS})

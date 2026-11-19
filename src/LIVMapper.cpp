@@ -11,6 +11,7 @@ which is included as part of this source code package.
 */
 
 #include "LIVMapper.h"
+#include <stdexcept>
 
 LIVMapper::LIVMapper(ros::NodeHandle &nh)
     : extT(0, 0, 0),
@@ -45,7 +46,11 @@ LIVMapper::LIVMapper(ros::NodeHandle &nh)
   path.header.frame_id = "camera_init";
 }
 
-LIVMapper::~LIVMapper() {}
+LIVMapper::~LIVMapper()
+{
+  if (propagation_spinner_) propagation_spinner_->stop();
+  propagation_imu_sub_.shutdown();
+}
 
 void LIVMapper::readParameters(ros::NodeHandle &nh)
 {
@@ -74,6 +79,9 @@ void LIVMapper::readParameters(ros::NodeHandle &nh)
   nh.param<double>("time_offset/imu_time_offset", imu_time_offset, 0.0);
   nh.param<double>("time_offset/lidar_time_offset", lidar_time_offset, 0.0);
   nh.param<bool>("uav/imu_rate_odom", imu_prop_enable, false);
+  nh.param<int>("uav/imu_odom_publish_divider", imu_odom_publish_divider_, 1);
+  if (imu_odom_publish_divider_ < 1)
+    throw std::invalid_argument("uav/imu_odom_publish_divider must be positive");
   nh.param<bool>("uav/gravity_align_en", gravity_align_en, false);
 
   nh.param<string>("evo/seq_name", seq_name, "01");
@@ -125,6 +133,7 @@ void LIVMapper::initializeComponents()
   voxelmap_manager->extT_ << VEC_FROM_ARRAY(extrinT);
   voxelmap_manager->extR_ << MAT_FROM_ARRAY(extrinR);
 
+  if (img_en) {
   if (!vk::camera_loader::loadFromRosNs("laserMapping", vio_manager->cam)) throw std::runtime_error("Camera model not correctly specified.");
 
   vio_manager->grid_size = grid_size;
@@ -145,6 +154,7 @@ void LIVMapper::initializeComponents()
   vio_manager->exposure_estimate_en = exposure_estimate_en;
   vio_manager->colmap_output_en = colmap_output_en;
   vio_manager->initializeVIO();
+  }
 
   p_imu->set_extrinsic(extT, extR);
   p_imu->set_gyr_cov_scale(V3D(gyr_cov, gyr_cov, gyr_cov));
@@ -194,7 +204,7 @@ void LIVMapper::initializeSubscribersAndPublishers(ros::NodeHandle &nh, image_tr
   sub_pcl = p_pre->lidar_type == AVIA ? 
             nh.subscribe(lid_topic, 200000, &LIVMapper::livox_pcl_cbk, this): 
             nh.subscribe(lid_topic, 200000, &LIVMapper::standard_pcl_cbk, this);
-  sub_imu = nh.subscribe(imu_topic, 200000, &LIVMapper::imu_cbk, this);
+  sub_imu = nh.subscribe(imu_topic, 2000, &LIVMapper::imu_cbk, this, ros::TransportHints().tcpNoDelay());
   sub_img = nh.subscribe(img_topic, 200000, &LIVMapper::img_cbk, this);
   
   pubLaserCloudFullRes = nh.advertise<sensor_msgs::PointCloud2>("/cloud_registered", 100);
@@ -211,8 +221,17 @@ void LIVMapper::initializeSubscribersAndPublishers(ros::NodeHandle &nh, image_tr
   pubLaserCloudDynDbg = nh.advertise<sensor_msgs::PointCloud2>("/dyn_obj_dbg_hist", 100);
   mavros_pose_publisher = nh.advertise<geometry_msgs::PoseStamped>("/mavros/vision_pose/pose", 10);
   pubImage = it.advertise("/rgb_img", 1);
-  pubImuPropOdom = nh.advertise<nav_msgs::Odometry>("/LIVO2/imu_propagate", 10000);
-  imu_prop_timer = nh.createTimer(ros::Duration(0.004), &LIVMapper::imu_prop_callback, this);
+  pubImuPropOdom = nh.advertise<nav_msgs::Odometry>("/LIVO2/imu_propagate", 10);
+  if (imu_prop_enable) {
+    if (ros_driver_fix_en)
+      throw std::invalid_argument("independent IMU propagation requires hardware-synchronized LiDAR/IMU timestamps");
+    ros::NodeHandle propagation_nh(nh);
+    propagation_nh.setCallbackQueue(&propagation_queue_);
+    propagation_imu_sub_ = propagation_nh.subscribe(imu_topic, 200,
+      &LIVMapper::propagation_imu_cbk, this, ros::TransportHints().tcpNoDelay());
+    propagation_spinner_.reset(new ros::AsyncSpinner(1, &propagation_queue_));
+    propagation_spinner_->start();
+  }
   voxelmap_manager->voxel_map_pub_= nh.advertise<visualization_msgs::MarkerArray>("/planes", 10000);
 }
 
@@ -306,7 +325,9 @@ void LIVMapper::handleVIO()
 
   if (imu_prop_enable) 
   {
-    ekf_finish_once = true;
+    std::lock_guard<std::mutex> lock(mtx_buffer_imu_prop);
+    propagation_acc_norm_ = p_imu->IMU_mean_acc_norm;
+    ekf_finish_once = !p_imu->imu_need_init && propagation_acc_norm_ > 1.e-6;
     latest_ekf_state = _state;
     latest_ekf_time = LidarMeasures.last_lio_update_time;
     state_update_flg = true;
@@ -375,7 +396,9 @@ void LIVMapper::handleLIO()
 
   if (imu_prop_enable) 
   {
-    ekf_finish_once = true;
+    std::lock_guard<std::mutex> lock(mtx_buffer_imu_prop);
+    propagation_acc_norm_ = p_imu->IMU_mean_acc_norm;
+    ekf_finish_once = !p_imu->imu_need_init && propagation_acc_norm_ > 1.e-6;
     latest_ekf_state = _state;
     latest_ekf_time = LidarMeasures.last_lio_update_time;
     state_update_flg = true;
@@ -555,7 +578,7 @@ void LIVMapper::run()
 
 void LIVMapper::prop_imu_once(StatesGroup &imu_prop_state, const double dt, V3D acc_avr, V3D angvel_avr)
 {
-  double mean_acc_norm = p_imu->IMU_mean_acc_norm;
+  double mean_acc_norm = propagation_acc_norm_;
   acc_avr = acc_avr * G_m_s2 / mean_acc_norm - imu_prop_state.bias_a;
   angvel_avr -= imu_prop_state.bias_g;
 
@@ -575,8 +598,10 @@ void LIVMapper::prop_imu_once(StatesGroup &imu_prop_state, const double dt, V3D 
 
 void LIVMapper::imu_prop_callback(const ros::TimerEvent &e)
 {
-  if (p_imu->imu_need_init || !new_imu || !ekf_finish_once) { return; }
-  mtx_buffer_imu_prop.lock();
+  std::lock_guard<std::mutex> lock(mtx_buffer_imu_prop);
+  if (!new_imu || !ekf_finish_once || newest_imu.header.stamp.toSec() < latest_ekf_time) { return; }
+  // Never replay a truncated history across a mapping outage.
+  if (newest_imu.header.stamp.toSec() - latest_ekf_time > 0.5) return;
   new_imu = false; // 控制propagate频率和IMU频率一致
   if (imu_prop_enable && !prop_imu_buffer.empty())
   {
@@ -612,6 +637,12 @@ void LIVMapper::imu_prop_callback(const ros::TimerEvent &e)
       last_t_from_lidar_end_time = t_from_lidar_end_time;
     }
 
+    // Decimate only publication after integrating every IMU sample.
+    if (imu_samples_until_publish_ > 0) {
+      --imu_samples_until_publish_;
+      return;
+    }
+    imu_samples_until_publish_ = imu_odom_publish_divider_ - 1;
     V3D posi, vel_i;
     Eigen::Quaterniond q;
     posi = imu_propagate.pos_end;
@@ -631,7 +662,6 @@ void LIVMapper::imu_prop_callback(const ros::TimerEvent &e)
     imu_prop_odom.twist.twist.linear.z = vel_i.z();
     pubImuPropOdom.publish(imu_prop_odom);
   }
-  mtx_buffer_imu_prop.unlock();
 }
 
 void LIVMapper::transformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud, PointCloudXYZI::Ptr &trans_cloud)
@@ -723,11 +753,11 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
   sig_buffer.notify_all();
 }
 
-void LIVMapper::livox_pcl_cbk(const livox_ros_driver::CustomMsg::ConstPtr &msg_in)
+void LIVMapper::livox_pcl_cbk(const livox_ros_driver2::CustomMsg::ConstPtr &msg_in)
 {
   if (!lidar_en) return;
   mtx_buffer.lock();
-  livox_ros_driver::CustomMsg::Ptr msg(new livox_ros_driver::CustomMsg(*msg_in));
+  livox_ros_driver2::CustomMsg::Ptr msg(new livox_ros_driver2::CustomMsg(*msg_in));
   // if ((abs(msg->header.stamp.toSec() - last_timestamp_lidar) > 0.2 && last_timestamp_lidar > 0) || sync_jump_flag)
   // {
   //   ROS_WARN("lidar jumps %.3f\n", msg->header.stamp.toSec() - last_timestamp_lidar);
@@ -808,15 +838,29 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
   imu_buffer.push_back(msg);
   // cout<<"got imu: "<<timestamp<<" imu size "<<imu_buffer.size()<<endl;
   mtx_buffer.unlock();
-  if (imu_prop_enable)
-  {
-    mtx_buffer_imu_prop.lock();
-    if (imu_prop_enable && !p_imu->imu_need_init) { prop_imu_buffer.push_back(*msg); }
-    newest_imu = *msg;
-    new_imu = true;
-    mtx_buffer_imu_prop.unlock();
-  }
   sig_buffer.notify_all();
+}
+
+void LIVMapper::propagation_imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in)
+{
+  // This queue never performs cloud preprocessing or ICP. The mapping thread
+  // hands over one complete optimized state and acceleration scale under lock.
+  sensor_msgs::Imu msg = *msg_in;
+  const double stamp = msg.header.stamp.toSec() - imu_time_offset;
+  if (!imu_en || !std::isfinite(stamp) || stamp <= 0.0) return;
+  msg.header.stamp.fromSec(stamp);
+  {
+    std::lock_guard<std::mutex> lock(mtx_buffer_imu_prop);
+    if (!ekf_finish_once || stamp <= newest_imu.header.stamp.toSec()) return;
+    prop_imu_buffer.push_back(msg);
+    // Preserve at most two seconds for repropagation if mapping falls behind.
+    while (!prop_imu_buffer.empty() &&
+           stamp - prop_imu_buffer.front().header.stamp.toSec() > 2.0)
+      prop_imu_buffer.pop_front();
+    newest_imu = msg;
+    new_imu = true;
+  }
+  imu_prop_callback(ros::TimerEvent());
 }
 
 cv::Mat LIVMapper::getImageFromMsg(const sensor_msgs::ImageConstPtr &img_msg)
@@ -1184,7 +1228,7 @@ void LIVMapper::publish_frame_world(const ros::Publisher &pubLaserCloudFullRes, 
   { 
     pcl::toROSMsg(*pcl_w_wait_pub, laserCloudmsg); 
   }
-  laserCloudmsg.header.stamp = ros::Time::now(); //.fromSec(last_timestamp_lidar);
+  laserCloudmsg.header.stamp.fromSec(LidarMeasures.last_lio_update_time);
   laserCloudmsg.header.frame_id = "camera_init";
   pubLaserCloudFullRes.publish(laserCloudmsg);
 
@@ -1337,7 +1381,7 @@ void LIVMapper::publish_odometry(const ros::Publisher &pubOdomAftMapped)
 {
   odomAftMapped.header.frame_id = "camera_init";
   odomAftMapped.child_frame_id = "aft_mapped";
-  odomAftMapped.header.stamp = ros::Time::now(); //.ros::Time()fromSec(last_timestamp_lidar);
+  odomAftMapped.header.stamp.fromSec(LidarMeasures.last_lio_update_time);
   set_posestamp(odomAftMapped.pose.pose);
 
   static tf::TransformBroadcaster br;
