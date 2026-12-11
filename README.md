@@ -1,4 +1,11 @@
-# FAST-LIVO2
+# FAST-LIVO2 ROS 1 参考源码
+
+这是 [`hku-mars/FAST-LIVO2`](https://github.com/hku-mars/FAST-LIVO2) 的 ROS 1（catkin）参考副本，包含源码和[时间戳与外参笔记](docs/FAST-LIVO2里程计时间戳.md)。下方保留上游项目说明。
+
+- **NX 的 ROS 2 实机版**：在 [`flight-localization/ros2/livo/fast-livo2`](https://github.com/channgan/flight-localization/tree/main/ros2/livo/fast-livo2) 维护，不从本仓构建。
+- **FAST-LIO / FAST-LIO2**：是另一条雷达＋IMU 算法线，见 [`FAST_LIO`](https://github.com/channgan/FAST_LIO)，不是 FAST-LIVO2。
+
+---
 
 ## FAST-LIVO2: Fast, Direct LiDAR-Inertial-Visual Odometry
 
