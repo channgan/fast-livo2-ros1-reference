@@ -1,8 +1,8 @@
-# FAST-LIVO2 ROS 1 参考源码
+# FAST-LIVO2 ROS 1 Docker 适配源码快照
 
-这是 [`hku-mars/FAST-LIVO2`](https://github.com/hku-mars/FAST-LIVO2) 的 ROS 1（catkin）参考副本，包含源码和[时间戳与外参笔记](docs/FAST-LIVO2里程计时间戳.md)。下方保留上游项目说明。
+基于 [`hku-mars/FAST-LIVO2`](https://github.com/hku-mars/FAST-LIVO2) 的 ROS 1（catkin）源码，保留了用于 Docker 部署的[定位模块适配补丁](https://github.com/channgan/fast-livo2-ros1-reference/commit/16611c7013d9b1ae3c3a931a68371e898ece2236)和[时间戳与外参笔记](docs/FAST-LIVO2里程计时间戳.md)。下方保留上游项目说明。
 
-- **平台范围**：本仓仅是 ROS 1 参考，不是 ROS 2 部署版。
+- **仓库范围**：只归档 FAST-LIVO2 定位模块源码，不包含整机 Docker 工作空间、构建后的镜像或 NX 原生 ROS 2 部署版。
 - **FAST-LIO / FAST-LIO2**：是另一条雷达＋IMU 算法线，见 [`FAST_LIO`](https://github.com/channgan/FAST_LIO)，不是 FAST-LIVO2。
 
 ---
